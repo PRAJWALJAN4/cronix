@@ -1,0 +1,334 @@
+
+#include <Arduino.h>
+#include <DHT.h>
+
+// =====================================
+// PIN CONFIGURATION
+// =====================================
+
+#define SOIL_PIN A1
+#define WATER_PIN A0
+#define DHT_PIN 3
+#define PIR_PIN 4
+#define MOTOR_PIN 7
+
+#define DHT_TYPE DHT11
+
+// Active LOW relay
+#define MOTOR_ON LOW
+#define MOTOR_OFF HIGH
+
+DHT dht(DHT_PIN, DHT_TYPE);
+
+// =====================================
+// CALIBRATION
+// =====================================
+
+// Example threshold only.
+// Calibrate using actual dry and wet readings.
+#define SOIL_THRESHOLD 900
+
+#define WATER_LOW_THRESHOLD 250
+#define WATER_FULL_VALUE 700
+
+const unsigned long STATUS_INTERVAL = 5000;
+const unsigned long PIR_WARMUP = 60000;
+
+// =====================================
+// VARIABLES
+// =====================================
+
+bool motorRunning = false;
+bool waterLock = false;
+bool pirReady = false;
+
+bool previousMotion = false;
+bool previousSoilDry = false;
+bool soilInitialized = false;
+bool previousWaterLow = false;
+
+unsigned long pirStartTime = 0;
+unsigned long lastStatusTime = 0;
+
+int soilValue = 0;
+int waterValue = 0;
+int waterPercentage = 0;
+
+float temperature = NAN;
+float humidity = NAN;
+
+// =====================================
+// SOIL MOISTURE READING
+// =====================================
+
+bool readSoil()
+{
+    soilValue = analogRead(SOIL_PIN);
+
+    // For many FC-28 probes:
+    // Higher reading = drier soil
+    // Lower reading = wetter soil
+
+    return soilValue > SOIL_THRESHOLD;
+}
+
+// =====================================
+// PUMP CONTROL
+// =====================================
+
+void pumpON()
+{
+    if (waterLock)
+        return;
+
+    if (!motorRunning)
+    {
+        digitalWrite(MOTOR_PIN, MOTOR_ON);
+        motorRunning = true;
+
+        Serial.println("PUMP ON - SOIL DRY");
+    }
+}
+
+void pumpOFF()
+{
+    digitalWrite(MOTOR_PIN, MOTOR_OFF);
+
+    if (motorRunning)
+    {
+        motorRunning = false;
+
+        Serial.println("PUMP OFF - SOIL WET OR LOW WATER");
+    }
+}
+
+// =====================================
+// WATER LEVEL SAFETY
+// =====================================
+
+void checkWater()
+{
+    waterValue = analogRead(WATER_PIN);
+
+    waterPercentage = map(
+        waterValue,
+        0,
+        WATER_FULL_VALUE,
+        0,
+        100
+    );
+
+    waterPercentage = constrain(
+        waterPercentage, 0, 100
+    );
+
+    bool lowWater =
+        waterValue < WATER_LOW_THRESHOLD;
+
+    waterLock = lowWater;
+
+    if (lowWater && !previousWaterLow)
+    {
+        Serial.println("LOW WATER ALERT!");
+        Serial.println("PUMP STOPPED");
+    }
+
+    if (!lowWater && previousWaterLow)
+    {
+        Serial.println("WATER LEVEL RESTORED");
+    }
+
+    previousWaterLow = lowWater;
+}
+
+// =====================================
+// AUTOMATIC IRRIGATION
+// =====================================
+
+void controlIrrigation()
+{
+    bool soilDry = readSoil();
+
+    if (!soilInitialized ||
+        soilDry != previousSoilDry)
+    {
+        Serial.print("SOIL CONDITION: ");
+        Serial.println(soilDry ? "DRY" : "WET");
+
+        previousSoilDry = soilDry;
+        soilInitialized = true;
+    }
+
+    if (waterLock)
+    {
+        pumpOFF();
+        return;
+    }
+
+    if (soilDry)
+    {
+        pumpON();
+    }
+    else
+    {
+        pumpOFF();
+    }
+}
+
+// =====================================
+// DHT11
+// =====================================
+
+void readDHT()
+{
+    temperature = dht.readTemperature();
+    humidity = dht.readHumidity();
+}
+
+// =====================================
+// PIR SENSOR
+// =====================================
+
+void checkPIR()
+{
+    if (!pirReady)
+    {
+        if (millis() - pirStartTime >= PIR_WARMUP)
+        {
+            pirReady = true;
+
+            previousMotion =
+                digitalRead(PIR_PIN) == HIGH;
+
+            Serial.println("PIR SENSOR READY");
+        }
+
+        return;
+    }
+
+    bool motion = digitalRead(PIR_PIN) == HIGH;
+
+    if (motion && !previousMotion)
+    {
+        Serial.println("SECURITY ALERT: MOTION DETECTED");
+    }
+
+    if (!motion && previousMotion)
+    {
+        Serial.println("MOTION ENDED");
+    }
+
+    previousMotion = motion;
+}
+
+// =====================================
+// DISPLAY ALL READINGS
+// =====================================
+
+void displayStatus()
+{
+    readDHT();
+
+    readSoil();
+
+    Serial.println();
+    Serial.println("================================");
+    Serial.println("         SYSTEM STATUS");
+    Serial.println("================================");
+
+    Serial.print("TEMPERATURE: ");
+
+    if (isnan(temperature))
+        Serial.println("ERROR");
+    else
+    {
+        Serial.print(temperature);
+        Serial.println(" C");
+    }
+
+    Serial.print("HUMIDITY: ");
+
+    if (isnan(humidity))
+        Serial.println("ERROR");
+    else
+    {
+        Serial.print(humidity);
+        Serial.println(" %");
+    }
+
+    Serial.print("SOIL ANALOG VALUE: ");
+    Serial.println(soilValue);
+
+    Serial.print("SOIL CONDITION: ");
+    Serial.println(soilValue > SOIL_THRESHOLD ? "DRY" : "WET");
+
+    Serial.print("WATER SENSOR VALUE: ");
+    Serial.println(waterValue);
+
+    Serial.print("WATER LEVEL: ");
+    Serial.print(waterPercentage);
+    Serial.println(" % APPROX");
+
+    Serial.print("TANK: ");
+    Serial.println(waterLock ? "LOW" : "SUFFICIENT");
+
+    Serial.print("PIR: ");
+
+    if (!pirReady)
+        Serial.println("WARMING UP");
+    else
+        Serial.println(digitalRead(PIR_PIN) ? "MOTION" : "NO MOTION");
+
+    Serial.print("PUMP: ");
+    Serial.println(motorRunning ? "ON" : "OFF");
+
+    Serial.println("================================");
+    Serial.println();
+}
+
+// =====================================
+// SETUP
+// =====================================
+
+void setup()
+{
+    Serial.begin(9600);
+
+    pinMode(PIR_PIN, INPUT);
+
+    pinMode(MOTOR_PIN, OUTPUT);
+    digitalWrite(MOTOR_PIN, MOTOR_OFF);
+
+    dht.begin();
+
+    pirStartTime = millis();
+
+    Serial.println();
+    Serial.println("SMART IRRIGATION AND SECURITY");
+    Serial.println("SYSTEM STARTED");
+    Serial.println("AUTOMATIC IRRIGATION ENABLED");
+    Serial.println("READINGS EVERY 5 SECONDS");
+    Serial.println("PIR WARMUP: 60 SECONDS");
+
+    lastStatusTime = millis() - STATUS_INTERVAL;
+}
+
+// =====================================
+// MAIN LOOP
+// =====================================
+
+void loop()
+{
+    checkWater();
+
+    controlIrrigation();
+
+    checkPIR();
+
+    if (millis() - lastStatusTime >= STATUS_INTERVAL)
+    {
+        lastStatusTime = millis();
+
+        displayStatus();
+    }
+}
