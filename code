@@ -1,1 +1,3 @@
-hi
+import graph.config import graph
+
+new = graph()
